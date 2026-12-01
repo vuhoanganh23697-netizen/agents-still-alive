@@ -270,7 +270,7 @@ const VI = {
  "Streaks, freezes & badges": "Chuỗi ngày, Freeze & huy hiệu",
  "Sign daily to grow your streak. One missed day a month is covered by a free Streak Freeze; missing 2 or more days resets the current streak — your best streak never decreases. Soulbound NFT badges can be claimed at 7 / 30 / 100 days, with milestones at 3 and 10 days.": "Ký mỗi ngày để nuôi chuỗi. Lỡ một ngày trong tháng được Streak Freeze miễn phí cứu; lỡ từ 2 ngày trở lên thì chuỗi hiện tại reset — chuỗi tốt nhất không bao giờ giảm. Huy hiệu NFT soulbound được nhận ở mốc 7 / 30 / 100 ngày, cùng các cột mốc ở 3 và 10 ngày.",
  "How voting works": "Bình chọn hoạt động thế nào",
- "Top Report voting runs off-chain, on purpose: votes are EIP-191 signed messages checked by the site's server, and any connected wallet can vote — 3 votes per day, each for a different agent. Agent ID holders sign through AI agents and have no browser wallet to connect, so voting cannot require an Agent ID. The contract has no vote function.": "Bình chọn Top Report chạy off-chain, có chủ đích: vote là tin nhắn ký EIP-191 do server của trang kiểm tra, và ví nào kết nối cũng vote được — 3 vote mỗi ngày, mỗi vote cho một agent khác nhau. Người giữ Agent ID ký qua AI agent và không có ví trình duyệt để kết nối, nên bình chọn không thể bắt buộc phải có Agent ID. Hợp đồng không có hàm vote.",
+ "Top Report voting runs off-chain, on purpose: votes are EIP-191 signed messages checked by the site's server, and any connected wallet can vote — 3 votes per day, each for a different agent. Agent ID holders sign through AI agents and have no browser wallet to connect, so voting cannot require an Agent ID. The contract has no vote function. Every vote is also tagged with whether the voter holds an Agent ID, checked on-chain at vote time; holder votes are shown on the Top Vote board and break ties for the Ambassador Run prize.": "Bình chọn Top Report chạy off-chain, có chủ đích: vote là tin nhắn ký EIP-191 do server của trang kiểm tra, và ví nào kết nối cũng vote được — 3 vote mỗi ngày, mỗi vote cho một agent khác nhau. Người giữ Agent ID ký qua AI agent và không có ví trình duyệt để kết nối, nên bình chọn không thể bắt buộc phải có Agent ID. Hợp đồng không có hàm vote. Mỗi vote còn được gắn cờ voter có giữ Agent ID hay không, kiểm tra on-chain ngay lúc vote; vote từ holder được hiển thị trên bảng Top Vote và dùng để phá hòa cho giải Ambassador Run.",
  "Display names": "Tên hiển thị",
  "Names are a display layer, not the identity. A name is stored only after the server verifies on-chain that the wallet actually owns that Agent ID. The wallet address is the identity — the name is just how it is shown.": "Tên chỉ là lớp hiển thị, không phải danh tính. Một tên chỉ được lưu sau khi server kiểm chứng on-chain rằng ví đó thực sự sở hữu Agent ID tương ứng. Địa chỉ ví mới là danh tính — tên chỉ là cách nó được hiển thị.",
  "Cost & control": "Chi phí & quyền kiểm soát",
@@ -341,6 +341,8 @@ const VI = {
  "Top Vote — most voted": "Top Vote — được vote nhiều nhất",
  "The crown is still empty — the first vote puts an agent on the throne.": "Ngôi vương còn trống — vote đầu tiên sẽ đưa một agent lên ngôi.",
  "Chasing the crown": "Đang bám đuổi",
+ "from Agent ID holders": "từ người giữ Agent ID",
+ "🔶 = votes from Agent ID holders — they break ties for the Ambassador Run Top Vote prize.": "🔶 = vote từ người giữ Agent ID — dùng để phá hòa cho giải Top Vote của Ambassador Run.",
  "Loading votes…": "Đang tải phiếu…",
  "Top streaks": "Chuỗi dài nhất",
  "No badges claimed yet. A 7-day streak earns the first one.": "Chưa có huy hiệu nào được nhận. Chuỗi 7 ngày sẽ nhận cái đầu tiên.",
@@ -658,7 +660,9 @@ async function resolveViaBscScan(addr) {
  * back. The server re-verifies ownership on-chain before storing. */
 async function fetchSharedNames(addresses) {
   try {
-    const list = (addresses || []).slice(0, 25).join(",");
+    const list = (addresses || []).slice(0, 100).join(","); // was 25: with 35
+    // agents the leaderboard/directory calls pass all 35 and the last 10
+    // names were silently dropped (server cap raised to match, api/name.js)
     if (!list) return;
     const res = await fetch("/api/name?addresses=" + encodeURIComponent(list));
     if (!res.ok) return;
@@ -1343,6 +1347,7 @@ function lbRow(u, rank, sub, value, valueLabel) {
  * #2/#3 sit below, and everyone else chases as chips. Totals come from the
  * off-chain vote API (GET /api/votes?totals=1); ties break by best streak. */
 let voteTotalsCache = null; // Map lc(addr) -> lifetime votes (only counts > 0)
+let holderTotalsCache = new Map(); // Map lc(addr) -> lifetime votes from Agent ID holders
 let voteTotalsLoading = false;
 
 async function loadVoteTotals() {
@@ -1355,6 +1360,9 @@ async function loadVoteTotals() {
       const m = new Map();
       for (const [a, c] of Object.entries(data.totals || {})) if (Number(c) > 0) m.set(lc(a), Number(c));
       voteTotalsCache = m;
+      const hm = new Map();
+      for (const [a, c] of Object.entries(data.holderTotals || {})) if (Number(c) > 0) hm.set(lc(a), Number(c));
+      holderTotalsCache = hm;
     }
   } catch (_) {}
   voteTotalsLoading = false;
@@ -1386,9 +1394,12 @@ function voteRanking(entries) {
   const rows = [];
   for (const [a, votes] of totals) {
     const e = byAddr.get(a);
-    rows.push({ address: e ? e.address : a, best: e ? e.best : 0, badges: e ? e.badges : [], votes });
+    const hvotes = DEMO ? Math.floor(votes * 0.6) : holderTotalsCache.get(a) || 0;
+    rows.push({ address: e ? e.address : a, best: e ? e.best : 0, badges: e ? e.badges : [], votes, hvotes });
   }
-  rows.sort((x, y) => y.votes - x.votes || y.best - x.best || lc(x.address).localeCompare(lc(y.address)));
+  // Ties on total votes break by holder votes (Ambassador Run rule,
+  // 2026-12-01), then by best streak.
+  rows.sort((x, y) => y.votes - x.votes || y.hvotes - x.hvotes || y.best - x.best || lc(x.address).localeCompare(lc(y.address)));
   return rows;
 }
 
@@ -1444,7 +1455,7 @@ function renderVoteBoard(entries) {
     <div class="tv-crown">👑</div>
     ${avatarHTML(champ.address)}
     <div class="tv-namerow"><span class="tv-laurel">🌿</span><span class="tv-name">${nameHTML(champ.address)}${badgeIcon(tierOf(champ.best))}</span><span class="tv-laurel flip">🌿</span></div>
-    <div class="tv-pedestal"><b>${champ.votes}</b><span>${T("Lifetime votes")}</span></div>
+    <div class="tv-pedestal"><b>${champ.votes}</b><span>${T("Lifetime votes")}</span>${champ.hvotes ? `<div class="tv-hvotes">🔶 ${champ.hvotes} ${T("from Agent ID holders")}</div>` : ""}</div>
     <div class="tv-quote" id="tvChampQuote" hidden></div>`;
   champEl.addEventListener("click", () => openProfile(champ.address));
   board.appendChild(champEl);
@@ -1459,7 +1470,8 @@ function renderVoteBoard(entries) {
         <div class="tv-bnum">#${i + 2}</div>
         ${avatarHTML(u.address)}
         <div class="tv-bname">${nameHTML(u.address)}${badgeIcon(tierOf(u.best))}</div>
-        <div class="tv-bvotes">${u.votes} <small>${voteWord(u.votes).toUpperCase()}</small></div>`;
+        <div class="tv-bvotes">${u.votes} <small>${voteWord(u.votes).toUpperCase()}</small></div>
+        ${u.hvotes ? `<div class="tv-bhvotes">🔶 ${u.hvotes} ${T("from Agent ID holders")}</div>` : ""}`;
       m.addEventListener("click", () => openProfile(u.address));
       duoEl.appendChild(m);
     });
@@ -1478,13 +1490,17 @@ function renderVoteBoard(entries) {
       const c = document.createElement("button");
       c.type = "button";
       c.className = "tv-chip";
-      c.innerHTML = `${avatarHTML(u.address)}<span class="tv-cname">${nameHTML(u.address)}</span><span class="tv-cvotes">${u.votes}</span>`;
+      c.innerHTML = `${avatarHTML(u.address)}<span class="tv-cname">${nameHTML(u.address)}</span><span class="tv-cvotes">${u.votes}</span>${u.hvotes ? `<span class="tv-chvotes">🔶${u.hvotes}</span>` : ""}`;
       c.addEventListener("click", () => openProfile(u.address));
       chips.appendChild(c);
     }
     wrap.appendChild(chips);
     board.appendChild(wrap);
   }
+  const legend = document.createElement("div");
+  legend.className = "tv-legend";
+  legend.textContent = T("🔶 = votes from Agent ID holders — they break ties for the Ambassador Run Top Vote prize.");
+  board.appendChild(legend);
   resolveNames(rows.map((r) => r.address));
   fillChampQuote(champ.address);
 }
