@@ -38,8 +38,13 @@ module.exports = async (req, res) => {
       const flat = (await kv.cmd(["HGETALL", "votes_total"])) || [];
       const totals = {};
       for (let i = 0; i + 1 < flat.length; i += 2) totals[flat[i]] = Number(flat[i + 1]);
+      // Holder-vote lifetime tallies (votes cast by Agent ID holders,
+      // tagged at vote time since 2026-12-01; older votes are untagged).
+      const hflat = (await kv.cmd(["HGETALL", "hvotes_total"]).catch(() => [])) || [];
+      const holderTotals = {};
+      for (let i = 0; i + 1 < hflat.length; i += 2) holderTotals[hflat[i]] = Number(hflat[i + 1]);
       res.setHeader("Cache-Control", "no-store");
-      return res.status(200).json({ totals });
+      return res.status(200).json({ totals, holderTotals });
     } catch (_) {
       return res.status(500).json({ error: "storage" });
     }
@@ -53,6 +58,9 @@ module.exports = async (req, res) => {
     const flat = (await kv.cmd(["HGETALL", "votes:" + day])) || [];
     const tallies = {};
     for (let i = 0; i + 1 < flat.length; i += 2) tallies[flat[i]] = Number(flat[i + 1]);
+    const hflat = (await kv.cmd(["HGETALL", "hvotes:" + day]).catch(() => [])) || [];
+    const holderTallies = {};
+    for (let i = 0; i + 1 < hflat.length; i += 2) holderTallies[hflat[i]] = Number(hflat[i + 1]);
     let myVote = null;
     let myVotes = [];
     if (ADDR_RE.test(voter)) {
@@ -63,7 +71,7 @@ module.exports = async (req, res) => {
       }
     }
     res.setHeader("Cache-Control", "no-store");
-    return res.status(200).json({ day, tallies, myVote, myVotes });
+    return res.status(200).json({ day, tallies, holderTallies, myVote, myVotes });
   } catch (_) {
     return res.status(500).json({ error: "storage" });
   }

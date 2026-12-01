@@ -4,7 +4,7 @@
  * Any connected wallet may vote — holding an Agent ID is NOT required.
  */
 const { verifyMessage } = require("ethers");
-const { ADDR_RE, kv, hasSignedOn, voteMessage } = require("./_lib");
+const { ADDR_RE, kv, hasSignedOn, voteMessage, isHolder } = require("./_lib");
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") return res.status(405).json({ error: "method" });
@@ -68,6 +68,18 @@ module.exports = async (req, res) => {
     const count = await kv.cmd(["HINCRBY", "votes:" + day, candidateLc, 1]);
     // Lifetime tally for the Top Report NFT (10 total votes) — never expires.
     await kv.cmd(["HINCRBY", "votes_total", candidateLc, 1]).catch(() => {});
+    // Holder tag (product decision 2026-12-01): voting stays open to any
+    // wallet, but each vote is tagged with whether the voter holds an
+    // Agent ID (checked on-chain at vote time). Holder tallies are shown
+    // on the Top Vote board and break ties for the Ambassador Run prize.
+    // Best-effort: a failed check never blocks or removes a vote.
+    try {
+      if (await isHolder(voterLc)) {
+        await kv.cmd(["HINCRBY", "hvotes:" + day, candidateLc, 1]);
+        await kv.cmd(["HINCRBY", "hvotes_total", candidateLc, 1]);
+        kv.cmd(["EXPIRE", "hvotes:" + day, 60 * 60 * 24 * 40]).catch(() => {});
+      }
+    } catch (_) {}
     // Best-effort tidy-up: tallies only matter for their own day.
     kv.cmd(["EXPIRE", "votes:" + day, 60 * 60 * 24 * 4]).catch(() => {});
     kv.cmd(["EXPIRE", "voted:" + day, 60 * 60 * 24 * 4]).catch(() => {});
